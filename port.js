@@ -180,6 +180,21 @@ def convert_replace():
             result.append(entry)
     return json.dumps({"assets": result, "log": log.getvalue()})
 
+def convert_modchart(bpm):
+    import modcharts
+    chosen = []
+    # Charts that branch on something (a character, say) ask which: the first option is taken.
+    def first_option(prompt):
+        chosen.append(prompt.strip().split(" [")[0])
+        return ""
+    modcharts.input = first_option
+    modcharts.ask_bpm = lambda name: bpm or modcharts.DEFAULT_BPM
+    modcharts.__file__ = os.path.abspath("modcharts.py")  # it converts what is next to itself
+    with contextlib.redirect_stdout(io.StringIO()) as log:
+        modcharts.main()
+    out = glob.glob("convertedmodcharts/*.txt")
+    return json.dumps({"text": read(out[0]) if out else "", "log": log.getvalue(), "chosen": chosen})
+
 def convert_weeks():
     import weeks
     with contextlib.redirect_stdout(io.StringIO()) as log:
@@ -262,7 +277,7 @@ def convert_noteskin(skin):
     const py = await window.loadPyodide({indexURL: PYODIDE});
     await py.loadPackage("Pillow");
     py.FS.mkdirTree("/lib/port");
-    for (const name of ["songsdata.py", "stages.py", "songs.py", "pydub.py", "characters.py", "atlas.py", "noteskins.py", "icons.py", "weeks.py", "replace.py"]) {
+    for (const name of ["songsdata.py", "stages.py", "songs.py", "pydub.py", "characters.py", "atlas.py", "noteskins.py", "icons.py", "weeks.py", "replace.py", "modcharts.py"]) {
       const response = await fetch(`converters/${name}`, {cache: "no-store"});
       if (!response.ok) throw new Error(`converters/${name}: status ${response.status}`);
       py.FS.writeFile(`/lib/port/${name}`, await response.text());
@@ -1102,10 +1117,65 @@ def convert_noteskin(skin):
       }));
   };
 
+  // Modcharts
+  // Resolves with the position of the chosen song, or null if the window is closed.
+  const chooseSong = songs => new Promise(resolve => {
+    const box = el("dialog", {id: "port-ask"});
+    const buttons = songs.map((song, i) => button(`${i + 1}. ${song}`, () => box.close(String(i))));
+    box.append(el("p", {textContent: "Which song is this modchart for?"}),
+      el("div", {className: "songs"}, ...buttons),
+      el("div", {className: "actions"}, button("Cancel", () => box.close(""))));
+    box.addEventListener("close", () => {
+      box.remove();
+      resolve(box.returnValue === "" ? null : Number(box.returnValue));
+    });
+    document.body.appendChild(box);
+    box.showModal();
+  });
+
+  const modchartPage = () => {
+    let file;
+    page("Port modcharts", main,
+      drop("Drop the modchart here, or click (.lua, .hx or .xml)", ".lua,.hx,.xml", f => { file = f; }),
+      run("Add modchart", async () => {
+        if (!file) return say("Choose the modchart first.");
+        const data = list("🎼Modcharts");
+        const songs = [...list("📊Songs").value];
+        if (!songs.length) return say("There are no songs yet. Add the song first.");
+        const at = await chooseSong(songs);
+        if (at === null) return say("");
+        // The song's metadata sits at the same position: {name}: {bpm}: ...
+        const meta = String(list("📊SongMetadata").value[at] || "");
+        const tempo = Number([...meta.matchAll(/\{([^}]*)\}/g)][1]?.[1]) || 0;
+        const py = await loadPython();
+        // Lua support is not part of Pyodide, so a build of it sits next to the converters.
+        await py.loadPackage(new URL("converters/lupa-2.2-2-cp312-cp312-pyodide_2024_0_wasm32.whl", location.href).href);
+        call(py, "reset");
+        await write(py, file.name, file);
+        say("Converting…");
+        await nextFrame();
+        const {text, log, chosen} = JSON.parse(call(py, "convert_modchart", tempo || 0));
+        console.log(log);
+        if (!text) return say(log.trim() || "No events were found in that modchart.");
+        // Same position as the song, with blank items for any songs before it that have no modchart.
+        const items = [...data.value];
+        while (items.length < at) items.push("");
+        const replaced = Boolean(items[at]);
+        items[at] = text;
+        data.value = items;
+        data._monitorUpToDate = false;
+        changed();
+        const notes = log.split("\n").filter(line => line.includes("warning:")).map(line => line.trim());
+        say([`${replaced ? "Replaced" : "Added"} the modchart for ${songs[at]} (item ${at + 1}).`,
+          ...(tempo > 0 ? [] : ["No BPM in this song's metadata, so 150 was used."]),
+          ...chosen.map(c => `Used the first option for ${c}`), ...notes].join("\n"));
+      }));
+  };
+
   // Entire mod
   // The same as the engine's "Delete all of the pre-packaged things" block. Numbers are how many items stay.
   const PACKAGED_LISTS = {"🏗️Charactersdata": 3, "🏗️OtherStagesData": 1, "🏗️Stagesdata": 1, "📊SongCharts": 0,
-    "📊SongEvents": 0, "📊SongMetadata": 0, "📊SongDurations": 0, "📊Songs": 0, "📰StoryMode": 0, "🗨️Dial": 0};
+    "📊SongEvents": 0, "📊SongMetadata": 0, "📊SongDurations": 0, "📊Songs": 0, "📰StoryMode": 0, "🗨️Dial": 0, "🎼Modcharts": 0};
   // Costume numbers to delete, as shown in the editor (first to last, the later range first).
   const PACKAGED_COSTUMES = {"Game//Characters": [[62, Infinity], [28, 41]], "Game//Background": [[9, Infinity]],
     "UI//Health/icons": [[19, Infinity]], "Menu//Menu": [[41, Infinity]]};
@@ -1279,6 +1349,7 @@ def convert_noteskin(skin):
     button("Characters", charactersMenu),
     button("Noteskin", noteskinPage),
     button("Splashes", splashPage),
+    button("Modcharts", modchartPage),
     button("Weeks", weeksMenu),
     button("Entire mod", entireMod)));
 
