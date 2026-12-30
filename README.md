@@ -1,4 +1,4 @@
-# BasicEngine
+# FNF Basic Engine
 
 A fully well-made Friday Night Funkin' engine coded in Scratch with editors, and a built-in Porter to port V-Slice mods automatically
 
