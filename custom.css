@@ -1,0 +1,72 @@
+html,body,.splash-screen[data-theme]{background:#111!important}
+#tools{display:none;position:fixed;top:0;left:0;right:0;height:3rem;z-index:100;align-items:center;gap:8px;padding:0 8px;box-sizing:border-box;background:#111;font:14px "Helvetica Neue",Helvetica,Arial,sans-serif;overflow-x:auto}
+#tools button{flex:none;padding:6px 14px;border:1px solid #444;border-radius:4px;background:#1e1e1e;color:#eee;font:inherit;cursor:pointer}
+#tools button:hover{border-color:#4c97ff}
+#tools button:disabled{opacity:.6;cursor:wait}
+#tools .exit{margin-right:auto}
+.view-editor #tools{display:flex}
+/* Editor: our bar sits where TurboWarp's menu bar was. */
+.view-editor [class*="gui_menu-bar-position"]{visibility:hidden}
+/* Project view: no menu bar at all. */
+.view-project [class*="gui_menu-bar-position"],.view-project [class*="menu-bar_menu-bar_"]{display:none!important}
+html.view-project,.view-project body{overflow:hidden}
+.view-project footer,.view-project [class*="interface_footer"]{display:none}
+.view-project.show-about footer,.view-project.show-about [class*="interface_footer"]{display:block;position:fixed;left:0;right:0;bottom:0;z-index:200;margin:0;padding:12px;background:#151515;color:#eee;font-size:12px;text-align:center}
+#about{display:flex;align-items:center;justify-content:center;padding:0;flex:none;height:34px;width:34px;border:1px solid #444;border-radius:4px;background:transparent;color:#eee;cursor:pointer}
+#asset-progress{position:fixed;left:8px;bottom:8px;z-index:10000;padding:4px 8px;border-radius:4px;background:#1e1e1e;color:#aaa;font:12px "Helvetica Neue",Helvetica,Arial,sans-serif;pointer-events:none}
+.view-project [class*="interface_center"]{width:fit-content!important;margin:0 auto;padding-top:0}
+.view-project [class*="interface_center"]>*{margin-top:0;padding-top:0}
+[class*="stage-header_stage-size-row"],[class*="stage-header_fullscreen-buttons-row"]{display:flex;align-items:center;gap:6px}
+#see-inside{height:34px;padding:0 10px;border:1px solid #444;border-radius:4px;background:transparent;color:#eee;font:13px "Helvetica Neue",Helvetica,Arial,sans-serif;white-space:nowrap;cursor:pointer}
+#see-inside:hover{border-color:#4c97ff}
+#tools button[hidden]{display:none}
+/* The block count addon writes into the hidden menu bar, so show just that text over our bar. */
+.view-editor [class*="gui_menu-bar-position"]:has([class*="menu-bar_main-menu"]>span[style*="order"]){position:relative;z-index:101;pointer-events:none}
+.view-editor [class*="menu-bar_menu-bar_"]{background:transparent!important;box-shadow:none;border-color:transparent}
+.view-editor [class*="menu-bar_main-menu"]>span[style*="order"]{visibility:visible;position:fixed;top:0;left:150px;line-height:3rem;color:#999;font:12px/3rem "Helvetica Neue",Helvetica,Arial,sans-serif;white-space:nowrap}
+/* Plain white stage controls: the original icon is moved out of sight and ours drawn behind it. */
+img[class*="green-flag_green-flag"],img.pause-btn,img[class*="stop-all_stop-all"]{object-position:-999px -999px;background-repeat:no-repeat;background-position:center;background-size:60%;background-origin:content-box}
+img[class*="green-flag_green-flag"]{background-image:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="white" d="M3 1 19 10 3 19Z"/></svg>')}
+img.pause-btn{background-image:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="white" d="M3 1h5v18H3zM12 1h5v18h-5z"/></svg>')}
+img[class*="stop-all_stop-all"]{background-image:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><rect fill="white" x="2" y="2" width="16" height="16"/></svg>')}
+.paused img.pause-btn{background-image:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="%234c97ff" d="M3 1h5v18H3zM12 1h5v18h-5z"/></svg>')}
+
+#port{width:min(420px,calc(100vw - 32px));padding:20px;border:1px solid #333;border-radius:8px;background:#151515;color:#eee;font:14px "Helvetica Neue",Helvetica,Arial,sans-serif}
+#port::backdrop{background:rgba(0,0,0,.7)}
+#port h2{margin:0 0 16px;font-size:16px}
+#port [hidden]{display:none}
+#port button,#port input[type=number]{box-sizing:border-box;padding:8px 14px;border:1px solid #444;border-radius:4px;background:#1e1e1e;color:#eee;font:inherit}
+#port button{cursor:pointer}
+#port button:hover:enabled{border-color:#4c97ff}
+#port button:disabled{opacity:.4;cursor:default}
+#port .choices{display:grid;gap:8px}
+#port .drop{display:block;margin-bottom:8px;padding:18px;border:1px dashed #555;border-radius:6px;text-align:center;cursor:pointer;overflow-wrap:anywhere}
+#port .drop.over,#port .drop.filled{border-color:#4c97ff}
+#port .drop input{position:absolute;opacity:0;width:1px;height:1px}
+#port .field{display:block;margin:12px 0}
+#port .field input{display:block;width:100%;margin-top:6px}
+#port .note{color:#e0b060;font-size:13px}
+#port .actions{display:flex;justify-content:space-between;margin-top:16px}
+/* The big start button over the stage matches the small ones. */
+[class*="stage_green-flag-overlay_"]{background:rgba(0,0,0,.6)!important;border-color:#fff!important}
+[class*="stage_green-flag-overlay_"] img{object-position:-999px -999px;background:url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><path fill="white" d="M5 2 18 10 5 18Z"/></svg>') center/70% no-repeat}
+#port .note{white-space:pre-wrap;overflow-wrap:anywhere}
+#port .field b{display:block}
+#port .actions{justify-content:flex-start;gap:8px}
+#port select{display:block;width:100%;margin-top:6px;padding:8px;background:#1e1e1e;color:#eee;border:1px solid #444;border-radius:4px;font:inherit}
+#port .song{margin:12px 0;padding-top:12px;border-top:1px solid #333}
+#port button+button{margin-left:8px}
+#port .choices button+button{margin-left:0}
+#port input[type=text]{display:block;box-sizing:border-box;width:100%;margin-top:6px;padding:8px;background:#1e1e1e;color:#eee;border:1px solid #444;border-radius:4px;font:inherit}
+#port .toggle{display:flex;margin:8px 0}
+#port .toggle button{flex:1}
+#port .toggle button+button{margin-left:0;border-radius:0 4px 4px 0}
+#port .toggle button:first-child{border-radius:4px 0 0 4px}
+#port .toggle button[aria-pressed=true]{background:#4c97ff;border-color:#4c97ff;color:#111}
+
+#port-ask{width:min(360px,calc(100vw - 32px));padding:20px;border:1px solid #333;border-radius:8px;background:#151515;color:#eee;font:14px "Helvetica Neue",Helvetica,Arial,sans-serif}
+#port-ask::backdrop{background:rgba(0,0,0,.7)}
+#port-ask p{margin:0 0 16px;line-height:1.4}
+#port-ask .actions{display:flex;justify-content:flex-end;gap:8px}
+#port-ask button{padding:8px 18px;border:1px solid #444;border-radius:4px;background:#1e1e1e;color:#eee;font:inherit;cursor:pointer}
+#port-ask button:hover{border-color:#4c97ff}

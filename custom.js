@@ -1,0 +1,202 @@
+(() => {
+  // Sprite left out of exports. The name must match exactly.
+  const EDITOR_SPRITE = "Debug//Editors";
+
+  const bar = document.createElement("div");
+  bar.id = "tools";
+  document.body.appendChild(bar);
+
+  const addButton = (label, onClick, className = "") => {
+    const button = document.createElement("button");
+    button.textContent = label;
+    button.className = className;
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await onClick();
+      } catch (error) {
+        console.error(error);
+        alert(`${label} failed: ${error.message}`);
+      }
+      button.disabled = false;
+    });
+    bar.appendChild(button);
+    return button;
+  };
+
+  const getVM = () => {
+    if (!window.vm || !window.vm.runtime.targets.length) {
+      throw new Error("The project is still loading.");
+    }
+    return window.vm;
+  };
+
+  const download = (blob, name) => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+  };
+
+  const crcTable = Array.from({length: 256}, (_, n) => {
+    for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+    return n >>> 0;
+  });
+  const crc32 = data => {
+    let c = 0xffffffff;
+    for (const byte of data) c = crcTable[(c ^ byte) & 255] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+
+  // Minimal zip writer (an .sb3 is a zip file).
+  const zip = async files => {
+    const parts = [];
+    const directory = [];
+    let offset = 0;
+    const canCompress = typeof CompressionStream !== "undefined";
+    for (const [name, data] of Object.entries(files)) {
+      const nameBytes = new TextEncoder().encode(name);
+      const body = canCompress
+        ? new Uint8Array(await new Response(new Blob([data]).stream()
+          .pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer())
+        : data;
+      // version, flags, method, time, date, crc, sizes, name length, extra length
+      const info = new DataView(new ArrayBuffer(26));
+      info.setUint16(0, 20, true);
+      info.setUint16(2, 0x800, true);
+      info.setUint16(4, canCompress ? 8 : 0, true);
+      info.setUint16(8, 0x21, true);
+      info.setUint32(10, crc32(data), true);
+      info.setUint32(14, body.length, true);
+      info.setUint32(18, data.length, true);
+      info.setUint16(22, nameBytes.length, true);
+      parts.push(new Uint8Array([80, 75, 3, 4]), info, nameBytes, body);
+
+      const tail = new DataView(new ArrayBuffer(14));
+      tail.setUint32(10, offset, true);
+      directory.push(new Uint8Array([80, 75, 1, 2, 20, 0]), info, tail, nameBytes);
+      offset += 30 + nameBytes.length + body.length;
+    }
+    const size = directory.reduce((sum, part) => sum + part.byteLength, 0);
+    const count = Object.keys(files).length;
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, count, true);
+    end.setUint16(10, count, true);
+    end.setUint32(12, size, true);
+    end.setUint32(16, offset, true);
+    return new Blob([...parts, ...directory, end], {type: "application/x.scratch.sb3"});
+  };
+
+  const assetNames = targets => targets.flatMap(
+    target => [...target.costumes, ...target.sounds].map(asset => asset.md5ext)
+  );
+
+  // Both views are the same page and the same running project, so switching keeps all changes.
+  let store;
+  const findStore = () => {
+    const root = document.getElementById("app");
+    const key = root && Object.keys(root).find(k => k.startsWith("__reactContainer"));
+    const queue = key ? [root[key]] : [];
+    for (let i = 0; i < queue.length && i < 5000; i++) {
+      const fiber = queue[i];
+      if (!fiber) continue;
+      if (fiber.memoizedProps?.store?.dispatch) return fiber.memoizedProps.store;
+      queue.push(fiber.child, fiber.sibling, fiber.stateNode?.current);
+    }
+  };
+
+  const show = view => {
+    // The class is set first because the stage size is worked out from it.
+    document.documentElement.classList.remove("view-project", "view-editor");
+    document.documentElement.classList.add(`view-${view}`);
+    store.dispatch({type: "scratch-gui/mode/SET_PLAYER", isPlayerOnly: view === "project"});
+    requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+  };
+
+  const seeInside = document.createElement("button");
+  seeInside.id = "see-inside";
+  seeInside.textContent = "See inside";
+  seeInside.addEventListener("click", () => show("editor"));
+
+  // The credits footer, moved off the page into a button so the page never scrolls.
+  const about = document.createElement("button");
+  about.id = "about";
+  // Drawn, not a text symbol, so it sits dead centre in every font.
+  about.innerHTML = '<svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5">' +
+    '<circle cx="9" cy="9" r="7.5"/><path d="M9 8v5M9 5v1.5"/></svg>';
+  about.title = "About and credits";
+  about.addEventListener("click", () => document.documentElement.classList.toggle("show-about"));
+
+  const placeSeeInside = () => {
+    store = store || findStore();
+    const mode = store?.getState().scratchGui.mode;
+    const row = document.querySelector(
+      '[class*="stage-header_stage-size-row"], [class*="stage-header_fullscreen-buttons-row"]');
+    if (mode?.isPlayerOnly && !mode.isFullScreen && row) {
+      if (row.firstChild !== seeInside) row.prepend(seeInside);
+      if (seeInside.nextSibling !== about) seeInside.after(about);
+    } else if (seeInside.isConnected) {
+      seeInside.remove();
+      about.remove();
+    }
+  };
+  new MutationObserver(placeSeeInside).observe(document.body, {childList: true, subtree: true});
+
+  addButton("← Exit editor", () => show("project"), "exit");
+
+  const readEditorSprite = async () => {
+    const response = await fetch("editors.sprite3", {cache: "no-store"});
+    if (!response.ok) throw new Error(`editors.sprite3: status ${response.status}`);
+    return response.arrayBuffer();
+  };
+
+  const hasEditors = vm => vm.runtime.targets.some(
+    target => target.isOriginal && !target.isStage && target.getName() === EDITOR_SPRITE
+  );
+
+  const addEditors = addButton("Add editors", async () => {
+    const sprite = await readEditorSprite();
+    const vm = getVM();
+    if (!hasEditors(vm)) await vm.addSprite(sprite);
+    addEditors.hidden = true;
+  });
+  addEditors.hidden = true;
+  // The button only shows while there is an editors.sprite3 to add.
+  let haveEditorFile = false;
+  fetch("editors.sprite3", {method: "HEAD", cache: "no-store"}).then(r => { haveEditorFile = r.ok; });
+  // Sprites can be added, deleted or renamed at any time, so keep checking.
+  setInterval(() => {
+    const vm = window.vm;
+    addEditors.hidden = !haveEditorFile || !vm || !vm.runtime.targets.length || hasEditors(vm);
+  }, 500);
+
+  addButton("Export sb3", async () => {
+    const {pending, failed} = window.assetState;
+    if (pending) throw new Error("Assets are still loading.");
+    if (failed.length) throw new Error(`${failed.length} asset(s) did not load, so the export would lose them.`);
+    // This works on a copy, so the sprite stays in the editor.
+    const files = getVM().saveProjectSb3DontZip();
+    const project = JSON.parse(new TextDecoder().decode(files["project.json"]));
+    const isEditor = target => !target.isStage && target.name === EDITOR_SPRITE;
+    const removed = project.targets.filter(isEditor);
+    project.targets = project.targets.filter(target => !isEditor(target));
+    project.monitors = (project.monitors || []).filter(m => m.spriteName !== EDITOR_SPRITE);
+    const stillUsed = new Set(assetNames(project.targets));
+    for (const name of assetNames(removed)) {
+      if (!stillUsed.has(name)) delete files[name];
+    }
+    files["project.json"] = new TextEncoder().encode(JSON.stringify(project));
+    download(await zip(files), "project.sb3");
+  });
+
+  addButton("Port", () => window.openPortWindow());
+
+  // Turns our pause icon blue while the project is paused.
+  setInterval(() => {
+    document.documentElement.classList.toggle("paused", !!window.vm?.runtime.ioDevices.clock._paused);
+  }, 100);
+})();
