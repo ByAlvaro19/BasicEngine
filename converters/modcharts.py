@@ -289,6 +289,8 @@ class LuaChart:
         self.sampling = False             # Kade per-frame mode
         self.sampling_psych = False       # Psych onUpdate movement
         self.live, self.tweens = {}, {}
+        self.held = None                  # properties written on in-between frames
+        self.sent = {}                    # last per-frame value put on the timeline
         self.random = random.Random(1)
         self.base_zoom = None
         self.sway = bool(re.search(r"math\.sin\(\(currentBeat \+ i\*0\.25\)", source))
@@ -306,14 +308,26 @@ class LuaChart:
         obj, prop = str(obj), str(prop)
         length, ease = self.beats(seconds), ease_name(ease)
         old = self.props.get((obj, prop))
+        if self.held is not None and self.sampling_psych == "between":
+            self.held.add((obj, prop))       # remember it, but emit nothing yet
+            self.sent.setdefault((obj, prop), num(self.read(obj, prop)))
+            self.props[(obj, prop)] = value
+            self.live.pop((obj, prop), None)
+            return old
         start = num(self.read(obj, prop))
         self.props[(obj, prop)] = value
         v = num(value)
         self.live.pop((obj, prop), None)
         if length > 0:
             self.live[(obj, prop)] = (start, v, self.beat, length)
-        elif self.sampling_psych and abs(v - start) < 300:
+        elif self.sampling_psych and abs(v - self.sent.get((obj, prop), start)) < 300:
             length, ease = 0.25, "linear"        # per-frame movement, blended between samples
+        if self.sampling_psych:                  # bigger jumps (screen wraps) stay instant
+            self.sent[(obj, prop)] = v
+            if self.held is not None:
+                self.held.discard((obj, prop))
+        else:
+            self.sent.pop((obj, prop), None)
         tl, b = self.tl, self.beat
         full = obj + "." + prop
 
@@ -791,10 +805,23 @@ class LuaChart:
                         swaying = now
             self.watch(previous)
             if per_frame:
-                self.sampling_psych = True
-                self.call("onUpdate", 15 / self.bpm)
-                self.call("onUpdatePost", 15 / self.bpm)
-                self.sampling_psych = False
+                self.psych_frames()
+
+    def psych_frames(self):
+        """Run onUpdate at about 60 fps (so wrap checks fire on time), emit once per step."""
+        end = self.beat
+        frames = max(1, round(15 / self.bpm * 60))
+        self.held = set()
+        for n in range(frames):
+            self.beat = end - (frames - 1 - n) / frames / 4
+            self.g["songPos"] = self.beat * 60000 / self.bpm
+            self.sampling_psych = True if n == frames - 1 else "between"
+            self.call("onUpdate", 15 / self.bpm / frames)
+            self.call("onUpdatePost", 15 / self.bpm / frames)
+        self.beat, self.sampling_psych = end, True
+        for obj, prop in list(self.held):        # written earlier in the step only
+            self.write(obj, prop, self.props[(obj, prop)])
+        self.held, self.sampling_psych = None, False
 
     def sway_active(self, step):
         ranges = re.findall(r"if curStep >=? (\d+) and curStep < (\d+) then\s+for i\s*=\s*4,\s*7 do"
@@ -1906,6 +1933,15 @@ def ask_bpm(name):
             return bpm
         print("  Please type a number above 0, like 180 or 172.5")
 
+def keep_visible(tl, name):
+    """--visible=CHART:FROM-TO drops note fades in that beat range (only for that chart)."""
+    for arg in sys.argv[1:]:
+        m = re.match(r"--visible=(.+):([\d.]+)-([\d.]+)$", arg)
+        if m and m[1].lower() == name.lower():
+            a, b = float(m[2]), float(m[3])
+            tl.events = [e for e in tl.events
+                         if not (e[3].startswith("alpha") and a <= e[0] < b and float(e[4]) < 1)]
+
 def main():
     folder = Path(__file__).resolve().parent
     out = folder / "convertedmodcharts"
@@ -1932,6 +1968,7 @@ def main():
                     chart = LuaChart(source, bpm)
                     chart.run()
                     tl, warnings = chart.tl, chart.warnings
+            keep_visible(tl, path.stem)
             text = tl.render()
             name = path.stem if path.stem.lower() not in used else f"{path.stem}_{ext[1:]}"
             used.add(path.stem.lower())
