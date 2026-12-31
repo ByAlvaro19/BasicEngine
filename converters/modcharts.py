@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FNF modchart (Lua / HX / Codename XML) -> Scratch engine converter.
+"""FNF modchart (Lua / HX / HXC / Codename XML) -> Scratch engine converter.
 
 Put this file in the folder with your modcharts and run:
     pip install lupa
@@ -9,6 +9,7 @@ Output goes to ./convertedmodcharts/<name>.txt
 The script asks for the BPM of each chart; press Enter to use 150.
 """
 import math
+import random
 import re
 import sys
 import traceback
@@ -286,6 +287,9 @@ class LuaChart:
         self.timers = []
         self.warnings = []
         self.sampling = False             # Kade per-frame mode
+        self.sampling_psych = False       # Psych onUpdate movement
+        self.live, self.tweens = {}, {}
+        self.random = random.Random(1)
         self.base_zoom = None
         self.sway = bool(re.search(r"math\.sin\(\(currentBeat \+ i\*0\.25\)", source))
         self.lua = lua_runtime()
@@ -302,8 +306,14 @@ class LuaChart:
         obj, prop = str(obj), str(prop)
         length, ease = self.beats(seconds), ease_name(ease)
         old = self.props.get((obj, prop))
+        start = num(self.read(obj, prop))
         self.props[(obj, prop)] = value
         v = num(value)
+        self.live.pop((obj, prop), None)
+        if length > 0:
+            self.live[(obj, prop)] = (start, v, self.beat, length)
+        elif self.sampling_psych and abs(v - start) < 300:
+            length, ease = 0.25, "linear"        # per-frame movement, blended between samples
         tl, b = self.tl, self.beat
         full = obj + "." + prop
 
@@ -324,6 +334,8 @@ class LuaChart:
                 put(f"alpha{col}", clamp(v, 0, 1), side, default=1)
             elif prop == "direction":
                 put(f"path{col}", v - 90, side)
+            elif prop in ("scale.x", "scale.y"):
+                put(f"scale{prop[-1]}{col}", v / 0.7, side, default=1)
             elif prop == "downScroll":
                 put(f"reverse{col}", v, side)
         elif self.PROXY.match(obj):
@@ -398,6 +410,10 @@ class LuaChart:
 
     def read(self, obj, prop):
         obj, prop = str(obj), str(prop)
+        if (obj, prop) in self.live:
+            a, b, t0, length = self.live[(obj, prop)]
+            if self.beat < t0 + length - 1e-6:
+                return a + (b - a) * max(0, self.beat - t0) / length
         if (obj, prop) in self.props:
             return self.props[(obj, prop)]
         m = re.match(r"strum(\d)$", obj)
@@ -407,6 +423,67 @@ class LuaChart:
         if prop in ("alpha", "scale.x", "scale.y", "zoom"):
             return 1
         return {"defaultCamZoom": 0.9, "songSpeed": 2.5}.get(obj, 0)
+
+    def start_tween(self, tag, path, values, seconds=1, options=None, *a):
+        tag, path = str(tag), str(path)
+        member = re.match(r"(strumLineNotes|playerStrums|opponentStrums)\.members\[(-?\d+)\](\.scale)?$", path)
+        if member:
+            if not 0 <= int(member[2]) < 8:
+                return
+            obj = f"strum{(int(member[2]) + (4 if member[1] == 'playerStrums' else 0)) % 8}"
+            prefix = "scale." if member[3] else ""
+        else:
+            obj, _, prefix = path.partition(".")
+            prefix = prefix + "." if prefix else ""
+        opt = dict(options.items()) if options is not None else {}
+        ease, seconds = str(opt.get("ease") or "linear"), num(seconds)
+        keys = [(obj, prefix + str(k), num(self.read(obj, prefix + str(k))), num(v))
+                for k, v in (values.items() if values is not None else [])]
+        for o, prop, _, end in keys:
+            self.write(o, prop, end, seconds, ease)
+        repeat = str(opt.get("type", "")).upper()
+        self.tweens[tag] = {"keys": keys, "seconds": seconds, "ease": ease, "back": True,
+                            "repeat": repeat if repeat in ("PINGPONG", "LOOPING") else "",
+                            "next": self.beat + self.beats(seconds)}
+
+    def repeat_tween(self, tag):
+        t = self.tweens[tag]
+        ease = t["ease"]
+        for obj, prop, start, end in t["keys"]:
+            if t["repeat"] == "LOOPING":
+                self.write(obj, prop, start)
+                self.write(obj, prop, end, t["seconds"], ease)
+            else:                                    # played backwards: mirror the ease
+                back = ease_name(ease)
+                if not back.startswith("inOut"):
+                    back = re.sub("^(in|out)", lambda m: "out" if m[1] == "in" else "in", back)
+                self.write(obj, prop, start if t["back"] else end, t["seconds"], back if t["back"] else ease)
+        t["back"] = not t["back"]
+        t["next"] += self.beats(t["seconds"])
+
+    def cancel_tween(self, tag, *a):
+        t = self.tweens.pop(str(tag), None)
+        for obj, prop, *_ in (t or {}).get("keys", []):
+            live = self.live.get((obj, prop))
+            if live and self.beat < live[2] + live[3] - 0.01:
+                self.write(obj, prop, self.read(obj, prop))
+
+    def run_until(self, beat):
+        """Fire timers and tween repeats in time order, each at its exact beat."""
+        for _ in range(5000):
+            timer = min(self.timers, key=lambda t: t[0], default=None)
+            loops = [(t["next"], tag) for tag, t in self.tweens.items() if t["repeat"] and t["seconds"] > 0]
+            loop = min(loops, default=None)
+            if timer and timer[0] <= beat + 1e-6 and (not loop or timer[0] <= loop[0] + 1e-6):
+                self.timers.remove(timer)
+                self.beat = timer[0]
+                self.call("onTimerCompleted", timer[1], timer[2], timer[3])
+            elif loop and loop[0] <= beat + 1e-6:
+                self.beat = loop[0]
+                self.repeat_tween(loop[1])
+            else:
+                break
+        self.beat = beat
 
     # ---- API exposed to Lua
     def api(self):
@@ -436,7 +513,7 @@ class LuaChart:
         def group(g, i, prop, *v):
             if str(g) in ("strumLineNotes", "playerStrums", "opponentStrums"):
                 n = int(num(i)) + (4 if str(g) == "playerStrums" else 0)
-                return f"strum{n % 8}"
+                return f"strum{n}" if 0 <= n < 8 else None
 
         def set_group(g, i, prop, v=None, *a):
             o = group(g, i, prop)
@@ -445,7 +522,9 @@ class LuaChart:
 
         def get_group(g, i=0, prop="", *a):
             o = group(g, i, prop)
-            return self.read(o, prop) if o else 0
+            if o:
+                return self.read(o, prop)
+            return None if str(g) == "strumLineNotes" else 0
 
         def tween(prop):
             return lambda tag, obj, v, t=0, e="linear", *a: self.write(
@@ -453,7 +532,8 @@ class LuaChart:
                 v, t, e)
 
         def note_tween(prop):
-            return lambda tag, i, v, t=0, e="linear", *a: self.write(actor(i), prop, v, t, e)
+            return lambda tag, i, v, t=0, e="linear", *a: self.start_tween(
+                tag, f"strumLineNotes.members[{int(num(i))}]", {prop: v}, t, {"ease": e})
 
         def trigger(name, v1="", v2="", *a):
             name_l = str(name).lower()
@@ -507,6 +587,7 @@ class LuaChart:
 
         def run_timer(tag, t=1, loops=1, *a):
             count = int(num(loops, 1)) or 1
+            self.timers = [t for t in self.timers if t[1] != str(tag)]
             for n in range(min(count, 500)):
                 self.timers.append((self.beat + self.beats(t) * (n + 1), str(tag), n + 1, count - n - 1))
 
@@ -541,6 +622,12 @@ class LuaChart:
             "cameraFlash": lambda *a: tl.trigger(self.beat, "flash"),
             "cameraShake": lambda *a: tl.trigger(self.beat, "screenshake"),
             "runTimer": run_timer,
+            "startTween": self.start_tween, "cancelTween": self.cancel_tween,
+            "cancelTimer": lambda tag, *a: self.timers.__setitem__(
+                slice(None), [t for t in self.timers if t[1] != str(tag)]),
+            "getRandomInt": lambda a=0, b=100, *x: self.random.randint(int(num(a)), int(max(num(a), num(b)))),
+            "getRandomFloat": lambda a=0, b=1, *x: self.random.uniform(num(a), num(b)),
+            "getRandomBool": lambda c=50, *x: self.random.random() * 100 < num(c, 50),
             "getActorX": lambda i, *a: self.read(actor(i), "x"),
             "getActorY": lambda i, *a: self.read(actor(i), "y"),
             "setActorX": lambda v, i, *a: self.write(actor(i), "x", v),
@@ -587,7 +674,7 @@ class LuaChart:
                       crochet=60000 / self.bpm, stepCrochet=15000 / self.bpm, songPos=0,
                       downscroll=False, middlescroll=False, screenWidth=1280,
                       screenHeight=720, camHudAngle=0, showOnlyStrums=False,
-                      flashingLights=True, difficulty=2, isStoryMode=False)
+                      flashingLights=True, scrollSpeed=2.5, difficulty=2, isStoryMode=False)
         for k, v in consts.items():
             g[k] = v
         for i in range(8):
@@ -597,6 +684,8 @@ class LuaChart:
         code = re.sub(r"(?m)^local[ \t]+(?!function)([\w]+)[ \t]*(?=(--.*)?\r?$)", r"\1 = nil ", code)
         self.lua.execute(code)
 
+        if re.search(r"function goodNoteHit[\s\S]{0,600}?noteTween", self.source):
+            self.warnings.append("movement triggered by hitting notes is not converted")
         template = g["me"] is not None and g["mpf"] is not None
         kade = not template and (g["update"] is not None or g["stepHit"] is not None)
         self.call("onCreate")
@@ -673,6 +762,11 @@ class LuaChart:
         g, previous, last = self.g, {}, self.last_step()
         frames = max(1, round(15 / self.bpm * 60)) if kade else 1
         swaying = False
+        # charts that move strums every frame (not the proxy-sprite style, which is read directly)
+        per_frame = (not kade and re.search(r"function onUpdate(Post)?\b", self.source)
+                     and re.search(r"setPropertyFromGroup\(\s*'strumLineNotes'[^\n]*getSongPosition\(\)",
+                                   self.source)
+                     and not any(self.PROXY.match(t) for t in self.sprites))
         self.watch(previous)
         for step in range(last + 1):
             self.beat = step / 4
@@ -680,10 +774,7 @@ class LuaChart:
             g["songPos"] = self.beat * 60000 / self.bpm
             if step == 0:
                 self.call("onSongStart")
-            due = [t for t in self.timers if t[0] <= self.beat]
-            self.timers = [t for t in self.timers if t[0] > self.beat]
-            for _, tag, done, left in due:
-                self.call("onTimerCompleted", tag, done, left)
+            self.run_until(step / 4)
             if step % 16 == 0:
                 self.call("onSectionHit")
             if step % 4 == 0:
@@ -699,6 +790,11 @@ class LuaChart:
                         self.tl.set(self.beat, 0, "linear", "sway", int(now), 2)
                         swaying = now
             self.watch(previous)
+            if per_frame:
+                self.sampling_psych = True
+                self.call("onUpdate", 15 / self.bpm)
+                self.call("onUpdatePost", 15 / self.bpm)
+                self.sampling_psych = False
 
     def sway_active(self, step):
         ranges = re.findall(r"if curStep >=? (\d+) and curStep < (\d+) then\s+for i\s*=\s*4,\s*7 do"
@@ -825,7 +921,7 @@ def convert_hx(source, bpm):
 
 HX_TOKEN = re.compile(r"""(?P<skip>\s+|//[^\n]*|/\*.*?\*/)|(?P<num>0x[0-9a-fA-F]+|\d+\.\d+|\d+)
     |(?P<str>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?P<name>[A-Za-z_]\w*)
-    |(?P<op>\.\.\.|->|=>|\?\?|\?\.|==|!=|<=|>=|&&|\|\||\+\+|--|\+=|-=|\*=|/=|[-+*/%=<>!?:.,;(){}\[\]&|^~])""",
+    |(?P<op>\.\.\.|->|=>|\?\?|\?\.|==|!=|<=|>=|&&|\|\||\+\+|--|\+=|-=|\*=|/=|[-+*/%=<>!?:.,;(){}\[\]&|^~#@$\\])""",
     re.X | re.S)
 HX_PRIORITY = {"||": 1, "&&": 2, "??": 3, "==": 4, "!=": 4, "<": 4, ">": 4, "<=": 4, ">=": 4,
                "...": 5, "+": 6, "-": 6, "*": 7, "/": 7, "%": 7}
@@ -1187,7 +1283,7 @@ class Hx:
             o = obj(s)
             if isinstance(o, dict):
                 o[name] = v
-            elif not isinstance(o, Nothing) and not name.startswith("_"):
+            elif not isinstance(o, Nothing) and v is not NOTHING and not name.startswith("_"):
                 setattr(o, name, v)
         get.put = put
         return get
@@ -1222,6 +1318,8 @@ class Hx:
             self.take()
             return self.function()
         self.take()
+        if t in ("cast", "untyped"):
+            return self.expression()
         if kind == "num":
             value = int(t, 16) if t.startswith("0x") else float(t) if "." in t else int(t)
             return lambda s: value
@@ -1243,15 +1341,17 @@ class Hx:
                 self.accept(",")
             return lambda s: {k: v(s) for k, v in pairs}
         if t == "new":
-            self.take()
+            kind_name = self.take()
             if self.accept("<"):
                 while self.take() != ">":
                     pass
+            while self.accept("."):
+                kind_name = self.take()
             self.take("(")
             while not self.accept(")"):
                 self.expression()
                 self.accept(",")
-            return lambda s: NOTHING
+            return lambda s: s[0]["new " + kind_name]() if "new " + kind_name in s[0] else NOTHING
         if t in ("true", "false", "null"):
             value = {"true": True, "false": False, "null": None}[t]
             return lambda s: value
@@ -1470,6 +1570,256 @@ def ask_choices(source):
         found[name] = next((o for o in options if o.lower() == text.lower()), options[0])
     return found
 
+# ---------------------------------------------------------------- V-Slice (.hxc) charts
+
+V_LEFT = {1: 48, 2: 688}          # default strumline x (opponent, player) at 1280 wide
+V_Y = 24
+
+class Names:
+    """FlxEase.bounceOut -> "bounceOut"."""
+    def __getattr__(self, name):
+        return name
+
+class Part:
+    """An object whose property changes (set or tweened) become events."""
+    def __init__(self, chart, emit, **values):
+        self.__dict__.update(chart=chart, emit=emit, values=values)
+
+    def __getattr__(self, name):
+        return self.__dict__["values"].get(name, NOTHING)
+
+    def __setattr__(self, name, value):
+        self.change(name, value, 0, "linear")
+
+    def change(self, name, value, beats, ease):
+        if name == "visible":
+            name, value = "alpha", 1.0 if value else 0.0
+        if name in self.values:
+            self.values[name] = num(value)
+            self.emit(name, num(value), beats, ease)
+
+class VStrumline(Part):
+    def __init__(self, chart, side):
+        super().__init__(chart, self.moved, x=V_LEFT[side], y=V_Y, alpha=1.0, angle=0.0)
+        tl = chart.tl
+
+        def scaled(prop, v, beats, ease):
+            tl.set(chart.beat, beats, ease, "scale" + prop, v, side, default=1, how="mul", layer="line")
+            if prop == "x":                      # spacing grows from the left edge
+                for col in range(4):
+                    tl.set(chart.beat, beats, ease, f"movex{col}", col * 112 * (v - 1) / 2,
+                           side, layer="spacing")
+
+        def note(col):
+            x, y = V_LEFT[side] + 112 * col, V_Y
+
+            def emit(prop, v, beats, ease):
+                if prop == "x":
+                    tl.set(chart.beat, beats, ease, f"movex{col}", (v - x) / 2, side)
+                elif prop == "y":
+                    tl.set(chart.beat, beats, ease, f"movey{col}", -(v - y) / 2, side)
+                elif prop == "angle":
+                    tl.set(chart.beat, beats, ease, f"confusion{col}", v, side)
+                elif prop == "alpha":
+                    tl.set(chart.beat, beats, ease, f"alpha{col}", clamp(v, 0, 1), side, default=1)
+            return Part(chart, emit, x=x, y=y, alpha=1.0, angle=0.0)
+
+        self.__dict__.update(side=side, width=448, strumlineScale=Part(chart, scaled, x=1.0, y=1.0),
+                             notes_=[note(i) for i in range(4)])
+
+    def moved(self, prop, v, beats, ease):
+        tl, beat, side = self.chart.tl, self.chart.beat, self.side
+        if prop == "x":
+            tl.set(beat, beats, ease, "movex", (v - V_LEFT[side]) / 2, side)
+        elif prop == "y":
+            tl.set(beat, beats, ease, "movey", -(v - V_Y) / 2, side)
+        elif prop == "angle":
+            tl.set(beat, beats, ease, "confusion", v, side)
+        elif prop == "alpha":
+            tl.set(beat, beats, ease, "alpha", clamp(v, 0, 1), side, default=1)
+
+    def getByIndex(self, i, *a):
+        return self.notes_[int(num(i)) % 4]
+
+def hxc_members(source):
+    """Split a class file into functions and fields, so unrelated code cannot break parsing."""
+    lines, skipping = [], []
+    for line in source.split("\n"):
+        word = line.strip()
+        if word.startswith("#if"):
+            skipping.append(True)
+        elif word.startswith("#else") and skipping:
+            skipping[-1] = False
+        elif word.startswith("#end") and skipping:
+            skipping.pop()
+        else:
+            lines.append("" if any(skipping) else line)
+    tokens = Hx("\n".join(lines)).tokens
+
+    def closing(j, a, b):
+        depth = 0
+        while j < len(tokens):
+            depth += {a: 1, b: -1}.get(tokens[j][1], 0)
+            if depth == 0:
+                return j
+            j += 1
+        raise ValueError("unbalanced brackets in HXC")
+
+    functions, fields, i, depth = {}, [], 0, 0
+    while i < len(tokens):
+        t = tokens[i][1]
+        if t == "function" and tokens[i + 1][0] == "name":
+            name, j = tokens[i + 1][1], closing(i + 2, "(", ")")
+            while tokens[j][1] != "{":
+                j += 1
+            end = closing(j, "{", "}")
+            functions.setdefault(name, tokens[i:end + 1])
+            i = end + 1
+            continue
+        if depth == 1 and t in ("var", "final"):
+            j = i
+            while tokens[j][1] != ";":
+                j += 1
+            fields.append(tokens[i:j + 1])
+            i = j + 1
+            continue
+        depth += {"{": 1, "}": -1}.get(t, 0)
+        i += 1
+    return functions, fields
+
+def parse_tokens(tokens):
+    hx = Hx("")
+    hx.tokens = tokens
+    return hx, hx.program()
+
+class VSliceChart:
+    def __init__(self, source, bpm):
+        self.tl, self.bpm, self.beat, self.source = Timeline(), bpm, 0.0, source
+        self.pending, self.warnings = [], []          # [beat, owner, function]
+
+    def later(self, seconds, owner, fn):
+        self.pending.append([self.beat + num(seconds) * self.bpm / 60, owner, fn])
+
+    def tween(self, target, props, seconds=1, options=None, *a):
+        options = options if isinstance(options, dict) else {}
+        if isinstance(target, Part) and isinstance(props, dict):
+            ease = options.get("ease")
+            ease = ease_name(ease if isinstance(ease, str) else "linear")
+            for name, value in props.items():
+                target.change(name, value, num(seconds) * self.bpm / 60, ease)
+        if callable(options.get("onComplete")):
+            self.later(seconds, target, options["onComplete"])
+
+    def cancel(self, target, *a):
+        self.pending = [p for p in self.pending if p[1] is not target]
+
+    def camera(self, prefix, base_zoom):
+        def emit(prop, v, beats, ease):
+            args = (self.beat, beats, ease)
+            if prop == "zoom":
+                self.tl.set(*args, prefix + "z", v / base_zoom * 100, default=100)
+            elif prop == "angle":
+                self.tl.set(*args, prefix + "r", v)
+            elif prop == "alpha" and prefix == "hud":
+                self.tl.set(*args, "hudopacity", (1 - clamp(v, 0, 1)) * 100)
+            elif prop in ("x", "y"):
+                self.tl.set(*args, prefix + prop, -v / 2 if prop == "x" else v / 2)
+        cam = Part(self, emit, zoom=1.0, angle=0.0, alpha=1.0, x=0.0, y=0.0)
+        cam.__dict__.update(flash=lambda *a: self.tl.trigger(self.beat, "flash"),
+                            shake=lambda *a: self.tl.trigger(self.beat, "screenshake"))
+        return cam
+
+    def safe(self, name, fn, *args):
+        try:
+            fn(*args)
+        except Exception as error:
+            text = f"{name}: {error}"[:150]
+            if not any(w.startswith(name + ":") for w in self.warnings):
+                self.warnings.append(text)
+
+    def run(self):
+        functions, fields = hxc_members(self.source)
+        lines = {1: VStrumline(self, 1), 2: VStrumline(self, 2)}
+        cam_game, cam_hud = self.camera("cam", 1.0), self.camera("hud", 1.0)
+        state = Obj(playerStrumline=lines[2], opponentStrumline=lines[1], camGame=cam_game,
+                    camHUD=cam_hud, isMinimalMode=False, isGameOverState=False,
+                    isChartingMode=False, isBotPlayMode=False, isPracticeMode=False)
+        conductor = Obj(stepLengthMs=15000 / self.bpm, beatLengthMs=60000 / self.bpm,
+                        crochet=60000 / self.bpm, bpm=self.bpm, songPosition=0.0)
+
+        class Timer:
+            def start(timer, seconds=1, fn=None, loops=1, *a):
+                for n in range(min(int(num(loops, 1)) or 1, 200)):
+                    if callable(fn):
+                        self.later(num(seconds) * (n + 1), timer, lambda f=fn: f(timer))
+                return timer
+
+        g = {
+            "PlayState": Obj(instance=state), "Conductor": Obj(instance=conductor),
+            "FlxG": Obj(width=1280, height=720, camera=cam_game),
+            "FlxTween": Obj(tween=self.tween, cancelTweensOf=self.cancel),
+            "FlxEase": Names(), "new FlxTimer": Timer,
+            "Constants": Obj(STRUMLINE_X_OFFSET=48, STRUMLINE_Y_OFFSET=24),
+            "Math": Obj(sin=math.sin, cos=math.cos, tan=math.tan, abs=abs, floor=math.floor,
+                        ceil=math.ceil, round=round, max=max, min=min, pow=math.pow,
+                        sqrt=math.sqrt, PI=math.pi),
+            "modchartEnabled": True, "isStoryMode": False,
+        }
+        scopes = [g]
+        for tokens in fields:
+            try:
+                for st in parse_tokens(tokens)[1]:
+                    st(scopes)
+            except Exception:
+                pass                                   # fields we cannot read stay empty
+        parsers = []
+        for name, tokens in functions.items():
+            if name in ("new", "onSongRetry", "onGameOver", "onDestroy"):
+                continue
+            try:
+                hx, body = parse_tokens(tokens)
+                parsers.append(hx)
+                for st in body:
+                    st(scopes)
+            except Exception as error:
+                if any("Strumline" in t for _, t in tokens) or name.startswith("on"):
+                    self.warnings.append(f"could not read function {name}: {error}"[:150])
+        g.setdefault("modchartEnabled", True)
+
+        def call(name, event=None):
+            if callable(g.get(name)):
+                for hx in parsers:
+                    hx.steps = 0
+                self.safe(name, g[name], *([] if event is None else [event]))
+
+        nothing = lambda *a: None
+        call("onCreate", Obj(cancel=nothing))
+        call("onCountdownStart", Obj(cancel=nothing))
+        numbers = [int(n) for group in re.findall(r"\bcase\s+([\d\s,]+):", self.source)
+                   for n in re.findall(r"\d+", group)]
+        numbers += [int(n) * f for word, f in (("step", 1), ("curStep", 1), ("beat", 4), ("curBeat", 4))
+                    for n in re.findall(rf"\b{word}\b\s*[<>=]=?\s*(\d+)", self.source)]
+        end = min(max(numbers + [256]) + 32, 20000)
+        per_frame = "onUpdate" in functions and any("Strumline" in t for _, t in functions["onUpdate"])
+        for step in range(end + 1):
+            while self.pending:                        # onComplete / timers, at their exact beat
+                item = min(self.pending, key=lambda p: p[0])
+                if item[0] > step / 4 + 1e-6:
+                    break
+                self.pending.remove(item)
+                self.beat = item[0]
+                self.safe("callback", item[2])
+            self.beat = step / 4
+            conductor.songPosition = step * 15000 / self.bpm
+            if step == 0:
+                call("onSongStart", Obj(cancel=nothing))
+            if step % 4 == 0:
+                call("onBeatHit", Obj(beat=step // 4, step=step))
+            call("onStepHit", Obj(step=step, beat=step // 4))
+            if per_frame:
+                call("onUpdate", Obj(elapsed=15 / self.bpm))
+        return self.tl, self.warnings
+
 # ---------------------------------------------------------------- Codename XML
 
 def convert_xml(path):
@@ -1560,9 +1910,9 @@ def main():
     folder = Path(__file__).resolve().parent
     out = folder / "convertedmodcharts"
     out.mkdir(exist_ok=True)
-    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in (".lua", ".hx", ".xml"))
+    files = sorted(p for p in folder.iterdir() if p.suffix.lower() in (".lua", ".hx", ".hxc", ".xml"))
     if not files:
-        print(f"No .lua / .hx / .xml files in {folder}")
+        print(f"No .lua / .hx / .hxc / .xml files in {folder}")
     used = set()
     for path in files:
         bpm = ask_bpm(path.name)
@@ -1572,8 +1922,10 @@ def main():
                 tl, warnings = convert_xml(path)
             else:
                 source = path.read_text(encoding="utf-8-sig", errors="replace").replace("\r", "")
-                if ext == ".hx" and "modManager" in source:
+                if ext in (".hx", ".hxc") and "modManager" in source:
                     tl, warnings = ModManagerChart(source, bpm, ask_choices(source)).run()
+                elif ext == ".hxc" or (ext == ".hx" and re.search(r"(player|opponent)Strumline", source)):
+                    tl, warnings = VSliceChart(source, bpm).run()
                 elif ext == ".hx":
                     tl, warnings = convert_hx(source, bpm)
                 else:
