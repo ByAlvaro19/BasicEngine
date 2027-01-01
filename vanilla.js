@@ -146,6 +146,51 @@
     return left;
   };
 
+  // Ids of every variable, list and message the blocks mention.
+  const references = (value, found) => {
+    if (!value || typeof value !== "object") return found;
+    if (Array.isArray(value) && [11, 12, 13].includes(value[0]) && typeof value[2] === "string") found.add(value[2]);
+    for (const [key, child] of Object.entries(value)) {
+      if (["VARIABLE", "LIST", "BROADCAST_OPTION"].includes(key) && Array.isArray(child)) found.add(child[1]);
+      else references(child, found);
+    }
+    return found;
+  };
+  const extensionsOf = targets => new Set(targets.flatMap(t => Object.values(t.blocks))
+    .filter(b => !Array.isArray(b)).map(b => b.opcode.split("_")[0]));
+
+  // Deletes a sprite along with everything on the Stage that only it used. Data the porters write to stays.
+  const KEEP = /^(☁|⚙️Port|🏗|📊|📰|🗨|🎼)/;
+  const removeSprite = (project, name) => {
+    const gone = project.targets.filter(t => !t.isStage && t.name === name);
+    project.targets = project.targets.filter(t => !gone.includes(t));
+    const theirs = references(gone.map(t => t.blocks), new Set());
+    const ours = references(project.targets.map(t => t.blocks), new Set());
+    // "(variable) of (Stage)" reads by name, not by id.
+    const byName = new Set(project.targets.flatMap(t => Object.values(t.blocks))
+      .filter(b => b.opcode === "sensing_of").map(b => b.fields.PROPERTY[0]));
+    const stage = project.targets.find(t => t.isStage);
+    const deleted = new Set();
+    for (const kind of ["variables", "lists", "broadcasts"]) {
+      for (const [id, value] of Object.entries(stage[kind] || {})) {
+        const label = Array.isArray(value) ? value[0] : value;
+        if (theirs.has(id) && !ours.has(id) && !byName.has(label) && !KEEP.test(label)) {
+          delete stage[kind][id];
+          deleted.add(id);
+        }
+      }
+    }
+    project.monitors = (project.monitors || []).filter(m => m.spriteName !== name && !deleted.has(m.id));
+    const stillUsed = extensionsOf(project.targets);
+    const theirExtensions = extensionsOf(gone);
+    project.extensions = (project.extensions || []).filter(id => !theirExtensions.has(id) || stillUsed.has(id));
+    for (const id of Object.keys(project.extensionURLs || {})) {
+      if (!project.extensions.includes(id)) delete project.extensionURLs[id];
+    }
+    return gone;
+  };
+
+  makeVanilla.removeSprite = removeSprite;
   if (typeof module !== "undefined") module.exports = makeVanilla;
   else window.makeVanilla = makeVanilla;
 })();

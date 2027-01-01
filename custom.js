@@ -190,11 +190,12 @@
   }, 500);
 
   // "yes", "no", or "" when the window is closed, which cancels the export.
-  const askExtensions = () => new Promise(resolve => {
+  const askExport = question => new Promise(resolve => {
     const box = document.createElement("dialog");
     box.id = "port-ask";
-    box.innerHTML = '<p>Export with custom extensions?</p><form method="dialog" class="actions">' +
+    box.innerHTML = '<p></p><form method="dialog" class="actions">' +
       '<button value="">Cancel</button><button value="no">No</button><button value="yes">Yes</button></form>';
+    box.querySelector("p").textContent = question;
     box.addEventListener("close", () => {
       box.remove();
       resolve(box.returnValue);
@@ -270,18 +271,22 @@
     const {pending, failed} = window.assetState;
     if (pending) throw new Error("Assets are still loading.");
     if (failed.length) throw new Error(`${failed.length} asset(s) did not load, so the export would lose them.`);
-    const extensions = await askExtensions();
+    const extensions = await askExport("Export with custom extensions?");
     if (!extensions) return;
     // This works on a copy, so the sprite stays in the editor.
     const files = getVM().saveProjectSb3DontZip();
     const project = JSON.parse(new TextDecoder().decode(files["project.json"]));
-    const isEditor = target => !target.isStage && target.name === EDITOR_SPRITE;
-    const removed = project.targets.filter(isEditor);
-    project.targets = project.targets.filter(target => !isEditor(target));
-    project.monitors = (project.monitors || []).filter(m => m.spriteName !== EDITOR_SPRITE);
-    const stillUsed = new Set(assetNames(project.targets));
-    for (const name of assetNames(removed)) {
-      if (!stillUsed.has(name)) delete files[name];
+    if (project.targets.some(target => !target.isStage && target.name === EDITOR_SPRITE)) {
+      const editors = await askExport(`Delete the ${EDITOR_SPRITE} sprite?` +
+        (extensions === "no" ? " (for vanilla Scratch)" : ""));
+      if (!editors) return;
+      if (editors === "yes") {
+        const removed = window.makeVanilla.removeSprite(project, EDITOR_SPRITE);
+        const stillUsed = new Set(assetNames(project.targets));
+        for (const name of assetNames(removed)) {
+          if (!stillUsed.has(name)) delete files[name];
+        }
+      }
     }
     let left = [];
     if (extensions === "no") {
