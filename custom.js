@@ -156,8 +156,8 @@
   addButton("← Exit editor", () => show("project"), "exit");
 
   const readEditorSprite = async () => {
-    const response = await fetch("editors.sprite3", {cache: "no-store"});
-    if (!response.ok) throw new Error(`editors.sprite3: status ${response.status}`);
+    const response = await fetch(editorFile, {cache: "no-store"});
+    if (!response.ok) throw new Error(`${editorFile}: status ${response.status}`);
     return response.arrayBuffer();
   };
 
@@ -173,12 +173,20 @@
   });
   addEditors.hidden = true;
   // The button only shows while there is an editors.sprite3 to add.
-  let haveEditorFile = false;
-  fetch("editors.sprite3", {method: "HEAD", cache: "no-store"}).then(r => { haveEditorFile = r.ok; });
+  let editorFile = "";
+  (async () => {
+    for (const name of ["Debug__Editors.sprite3", "editors.sprite3"]) {
+      const response = await fetch(name, {method: "HEAD", cache: "no-store"}).catch(() => null);
+      if (response?.ok) {
+        editorFile = name;
+        break;
+      }
+    }
+  })();
   // Sprites can be added, deleted or renamed at any time, so keep checking.
   setInterval(() => {
     const vm = window.vm;
-    addEditors.hidden = !haveEditorFile || !vm || !vm.runtime.targets.length || hasEditors(vm);
+    addEditors.hidden = !editorFile || !vm || !vm.runtime.targets.length || hasEditors(vm);
   }, 500);
 
   // "yes", "no", or "" when the window is closed, which cancels the export.
