@@ -1282,16 +1282,47 @@ def convert_noteskin(skin):
     box.showModal();
   });
 
+  // Kept as Stage variables, so they are saved inside the project and travel with an export.
+  const WIPED = "⚙️PortWipedPackaged";
+  const PIXEL_WIPED = "⚙️PortWipedPixel";
+  const stage = () => originals().find(t => t.isStage);
+  const isDone = name => Object.values(stage().variables).some(v => v.name === name && String(v.value) === "true");
+  const markDone = name => {
+    stage().lookupOrCreateVariable(name, name).value = "true";
+    changed();
+  };
+
+  // The mod's icon on the left and its name on the right.
+  let iconUrl;
+  const showModInfo = async (card, files) => {
+    const find = name => files.find(f => inner(f).toLowerCase() === name);
+    const icon = find("_polymod_icon.png");
+    const meta = find("_polymod_meta.json");
+    let title = "";
+    try { title = JSON.parse((await meta.text()).replace(/^\uFEFF/, "")).title; } catch {}
+    if (iconUrl) URL.revokeObjectURL(iconUrl);
+    iconUrl = icon && URL.createObjectURL(icon);
+    card.replaceChildren(...(icon ? [el("img", {src: iconUrl, alt: ""})] : []),
+      el("b", {textContent: title || files[0]?.webkitRelativePath.split("/")[0] || ""}));
+  };
+
   const entireMod = () => {
     let files;
+    const card = el("div", {className: "mod-info"});
     page("Port entire mod", main,
-      drop("Click to choose the mod folder", "", f => { files = f; }, true),
+      drop("Click to choose the mod folder", "", f => { files = f; showModInfo(card, f); }, true),
+      card,
       run("Port mod", async () => {
         if (!files) return say("Choose the mod folder first.");
-        const wipe = await ask("Wipe unnecessary prepackaged things? (Songs, Characters, Stages, etc)");
-        const pixel = await ask("Also delete the pixel noteskin and pixel UI?");
-        if (wipe) wipePackaged();
-        if (pixel) wipePixel();
+        // Never asked again once done: a second wipe would delete the wrong costumes.
+        if (!isDone(WIPED) && await ask("Wipe unnecessary prepackaged things? (Songs, Characters, Stages, etc)")) {
+          wipePackaged();
+          markDone(WIPED);
+        }
+        if (!isDone(PIXEL_WIPED) && await ask("Also delete the pixel noteskin and pixel UI?")) {
+          wipePixel();
+          markDone(PIXEL_WIPED);
+        }
         const under = pattern => files.filter(f => pattern.test(`/${inner(f)}`));
         const images = under(/^\/(shared\/)?images\//i);
         const report = [];

@@ -131,6 +131,13 @@
   about.title = "About and credits";
   about.addEventListener("click", () => document.documentElement.classList.toggle("show-about"));
 
+  // Grey until the project and all of its assets have loaded.
+  const checkLoaded = () => {
+    seeInside.disabled = !window.vm?.runtime.targets.length || window.assetState.pending > 0;
+  };
+  checkLoaded();
+  setInterval(checkLoaded, 250);
+
   const placeSeeInside = () => {
     store = store || findStore();
     const mode = store?.getState().scratchGui.mode;
@@ -174,10 +181,26 @@
     addEditors.hidden = !haveEditorFile || !vm || !vm.runtime.targets.length || hasEditors(vm);
   }, 500);
 
+  // "yes", "no", or "" when the window is closed, which cancels the export.
+  const askExtensions = () => new Promise(resolve => {
+    const box = document.createElement("dialog");
+    box.id = "port-ask";
+    box.innerHTML = '<p>Export with custom extensions?</p><form method="dialog" class="actions">' +
+      '<button value="">Cancel</button><button value="no">No</button><button value="yes">Yes</button></form>';
+    box.addEventListener("close", () => {
+      box.remove();
+      resolve(box.returnValue);
+    });
+    document.body.appendChild(box);
+    box.showModal();
+  });
+
   addButton("Export sb3", async () => {
     const {pending, failed} = window.assetState;
     if (pending) throw new Error("Assets are still loading.");
     if (failed.length) throw new Error(`${failed.length} asset(s) did not load, so the export would lose them.`);
+    const extensions = await askExtensions();
+    if (!extensions) return;
     // This works on a copy, so the sprite stays in the editor.
     const files = getVM().saveProjectSb3DontZip();
     const project = JSON.parse(new TextDecoder().decode(files["project.json"]));
@@ -189,8 +212,23 @@
     for (const name of assetNames(removed)) {
       if (!stillUsed.has(name)) delete files[name];
     }
+    let left = [];
+    if (extensions === "no") {
+      const response = await fetch("songplayer-vanilla.json", {cache: "no-store"});
+      if (!response.ok) throw new Error(`songplayer-vanilla.json: status ${response.status}`);
+      left = window.makeVanilla(project, await response.json());
+    }
     files["project.json"] = new TextEncoder().encode(JSON.stringify(project));
     download(await zip(files), "project.sb3");
+    if (left.length) {
+      const box = document.createElement("dialog");
+      box.id = "port-ask";
+      box.innerHTML = '<p></p><form method="dialog" class="actions"><button>OK</button></form>';
+      box.querySelector("p").textContent = `Exported, but other sprites still use these extensions: ${left.join(", ")}`;
+      box.addEventListener("close", () => box.remove());
+      document.body.appendChild(box);
+      box.showModal();
+    }
   });
 
   addButton("Port", () => window.openPortWindow());

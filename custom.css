@@ -72,3 +72,8 @@ img[class*="stop-all_stop-all"]{background-image:url('data:image/svg+xml,<svg xm
 #port-ask button:hover{border-color:#4c97ff}
 #port-ask .songs{max-height:50vh;overflow-y:auto;margin-bottom:12px}
 #port-ask .songs button{display:block;width:100%;margin-bottom:6px;text-align:left}
+
+.view-project button:disabled{opacity:.35;cursor:default;pointer-events:none}
+#port .mod-info{display:flex;align-items:center;gap:12px;margin:8px 0}
+#port .mod-info:empty{display:none}
+#port .mod-info img{width:64px;height:64px;object-fit:contain;flex:none}
