@@ -271,25 +271,20 @@
     const {pending, failed} = window.assetState;
     if (pending) throw new Error("Assets are still loading.");
     if (failed.length) throw new Error(`${failed.length} asset(s) did not load, so the export would lose them.`);
-    const extensions = await askExport("Export with custom extensions?");
-    if (!extensions) return;
+    const answer = await askExport("Delete custom extensions and editors to upload to scratch?");
+    if (!answer) return;
     // This works on a copy, so the sprite stays in the editor.
     const files = getVM().saveProjectSb3DontZip();
     const project = JSON.parse(new TextDecoder().decode(files["project.json"]));
-    if (project.targets.some(target => !target.isStage && target.name === EDITOR_SPRITE)) {
-      const editors = await askExport(`Delete the ${EDITOR_SPRITE} sprite?` +
-        (extensions === "no" ? " (for vanilla Scratch)" : ""));
-      if (!editors) return;
-      if (editors === "yes") {
-        const removed = window.makeVanilla.removeSprite(project, EDITOR_SPRITE);
-        const stillUsed = new Set(assetNames(project.targets));
-        for (const name of assetNames(removed)) {
-          if (!stillUsed.has(name)) delete files[name];
-        }
+    if (answer === "yes") {
+      const removed = window.makeVanilla.removeSprite(project, EDITOR_SPRITE);
+      const stillUsed = new Set(assetNames(project.targets));
+      for (const name of assetNames(removed)) {
+        if (!stillUsed.has(name)) delete files[name];
       }
     }
     let left = [];
-    if (extensions === "no") {
+    if (answer === "yes") {
       const response = await fetch("songplayer-vanilla.json", {cache: "no-store"});
       if (!response.ok) throw new Error(`songplayer-vanilla.json: status ${response.status}`);
       left = window.makeVanilla(project, await response.json());
