@@ -195,6 +195,69 @@
     box.showModal();
   });
 
+  const notice = message => {
+    const box = document.createElement("dialog");
+    box.id = "port-ask";
+    box.innerHTML = '<p></p><form method="dialog" class="actions"><button>OK</button></form>';
+    box.querySelector("p").textContent = message;
+    box.addEventListener("close", () => box.remove());
+    document.body.appendChild(box);
+    box.showModal();
+  };
+
+  // Reads project.json out of an .sb3 (a zip) without loading the project. null if it is not one.
+  const readProjectJson = async buffer => {
+    try {
+      const view = new DataView(buffer);
+      let end = buffer.byteLength - 22;
+      while (view.getUint32(end, true) !== 0x06054b50) end--;
+      let entry = view.getUint32(end + 16, true);
+      for (let i = view.getUint16(end + 10, true); i > 0; i--) {
+        const length = view.getUint16(entry + 28, true);
+        if (new TextDecoder().decode(new Uint8Array(buffer, entry + 46, length)) === "project.json") {
+          const local = view.getUint32(entry + 42, true);
+          const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+          let data = new Blob([new Uint8Array(buffer, start, view.getUint32(entry + 20, true))]);
+          if (view.getUint16(entry + 10, true) === 8) {
+            data = await new Response(data.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+          }
+          return JSON.parse(await data.text());
+        }
+        entry += 46 + length + view.getUint16(entry + 30, true) + view.getUint16(entry + 32, true);
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    return null;
+  };
+
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.accept = ".sb3";
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      const project = await readProjectJson(buffer);
+      const has = name => project?.targets?.some(t => !t.isStage && t.name === name);
+      if (!has("Notes//StrumNotes") || !has("Notes//ChartNotes")) return notice("This is not a Basic Engine project!");
+      const vm = getVM();
+      vm.stopAll();
+      await vm.loadProject(buffer);
+      window.assetState.failed.length = 0;
+      vm.runtime.renderer.draw();
+    } catch (error) {
+      console.error(error);
+      notice(`Import failed: ${error.message || error}`);
+    }
+  });
+  addButton("Import sb3", () => {
+    if (window.assetState.pending) throw new Error("Assets are still loading.");
+    picker.click();
+  });
+
   addButton("Export sb3", async () => {
     const {pending, failed} = window.assetState;
     if (pending) throw new Error("Assets are still loading.");
@@ -220,15 +283,7 @@
     }
     files["project.json"] = new TextEncoder().encode(JSON.stringify(project));
     download(await zip(files), "project.sb3");
-    if (left.length) {
-      const box = document.createElement("dialog");
-      box.id = "port-ask";
-      box.innerHTML = '<p></p><form method="dialog" class="actions"><button>OK</button></form>';
-      box.querySelector("p").textContent = `Exported, but other sprites still use these extensions: ${left.join(", ")}`;
-      box.addEventListener("close", () => box.remove());
-      document.body.appendChild(box);
-      box.showModal();
-    }
+    if (left.length) notice(`Exported, but other sprites still use these extensions: ${left.join(", ")}`);
   });
 
   addButton("Port", () => window.openPortWindow());
