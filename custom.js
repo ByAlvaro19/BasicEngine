@@ -291,6 +291,9 @@
     }
     files["project.json"] = new TextEncoder().encode(JSON.stringify(project));
     download(await zip(files), "project.sb3");
+    if (left.soundSprites?.length) {
+      notice(`Sound Expanded blocks were swapped or removed in: ${left.soundSprites.join(", ")}. Check their sounds.`);
+    }
     if (left.length) notice(`Exported, but other sprites still use these extensions: ${left.join(", ")}`);
   });
 

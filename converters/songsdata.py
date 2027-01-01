@@ -143,20 +143,9 @@ def format_tween_second_value(raw_v1, raw_v2, event_dict=None):
     return format_comma_values([base, final_type, final_dur])
 
 
-def _stringify_val(val):
-    """Converts JSON values to clean strings while keeping None/empty values blank."""
-    # Note: Avoid turning None into the literal string "None"
-    if val is None:
-        return ""
-    return str(val).strip()
-
-
 def extract_event_values(event_name, event_val, song_scroll_speed=1.0):
     """
     Extracts the two primary string values based on event type:
-    - Subtitle: value1, ""
-    - Change Camera Zoom: value3, "value8/value9/value7"
-    - Zoom: value1, value2
     - ZoomCamera / Tween events: primary value, "ease/type/beatduration"
     - SetCameraBop: rate, intensity
     - FocusCamera: char, "ease/type/beatduration"
@@ -168,23 +157,7 @@ def extract_event_values(event_name, event_val, song_scroll_speed=1.0):
     lower_name = str(event_name).lower()
 
     if isinstance(event_val, dict):
-        if event_name == "Subtitle" or lower_name == "subtitle":
-            # Note: Keep subtitle text in v1 and leave v2 blank
-            v1 = _stringify_val(event_val.get("value1", ""))
-            v2 = ""
-        elif event_name == "Change Camera Zoom" or lower_name == "changecamerazoom":
-            # Note: Map value3 -> v1 and "value8/value9/value7" -> v2
-            v1 = _stringify_val(event_val.get("value3", ""))
-            v2 = format_comma_values([
-                event_val.get("value8", ""),
-                event_val.get("value9", ""),
-                event_val.get("value7", ""),
-            ])
-        elif event_name == "Zoom" or lower_name == "zoom":
-            # Note: Direct passthrough for Zoom event values
-            v1 = _stringify_val(event_val.get("value1", ""))
-            v2 = _stringify_val(event_val.get("value2", ""))
-        elif event_name == "ZoomCamera":
+        if event_name == "ZoomCamera":
             # Note: Extract zoom level and formatted "ease/type/beatduration"
             v1 = str(event_val.get("zoom", ""))
             v2 = format_tween_second_value("", "", event_dict=event_val)
@@ -287,10 +260,6 @@ def normalize_psych_event_values(event_name, val1, val2):
     lower_name = str(event_name).lower().replace(" ", "")
     v1_str = str(val1).strip() if val1 is not None else ""
     v2_str = str(val2).strip() if val2 is not None else ""
-
-    # Note: Preserve explicit Subtitle/Zoom/Change Camera Zoom mappings without tween rewriting
-    if lower_name in ("subtitle", "zoom", "changecamerazoom"):
-        return v1_str, ("" if lower_name == "subtitle" else v2_str)
 
     if "tween" in lower_name or event_name in ("ZoomCamera", "FocusCamera"):
         # Note: Keep primary target in v1 (e.g. "1.2" or "615, 165")

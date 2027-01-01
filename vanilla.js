@@ -21,10 +21,10 @@
     }
   };
 
-  const removeStretch = blocks => {
+  const removeBlocks = (blocks, unwanted) => {
     for (const id of Object.keys(blocks)) {
       const block = blocks[id];
-      if (!block || !isStretch(block)) continue;
+      if (!block || block.shadow || !unwanted(block)) continue;
       const parent = blocks[block.parent];
       const next = blocks[block.next];
       if (next) {
@@ -39,6 +39,8 @@
           if (name.startsWith("SUBSTACK")) {
             if (block.next) input[at] = block.next;
             else delete parent.inputs[name];
+          } else if (name === "CONDITION" || name.startsWith("OPERAND")) {
+            delete parent.inputs[name];
           } else {
             // A reporter: the input goes back to what was typed underneath it.
             parent.inputs[name] = [1, input[2] ?? [10, "0"]];
@@ -47,6 +49,35 @@
       }
       drop(blocks, id);
     }
+  };
+
+  // Sound Expanded: its "play" blocks become Scratch's own (no looping or start time), the rest go.
+  const SOUND = "lmsSoundExpanded_";
+  const PLAY = {startLooping: "sound_play", startLoopingBegin: "sound_play", startLoopingBeginEnd: "sound_play",
+    playSoundAt: "sound_play", playSoundTo: "sound_play",
+    playSoundAtAndWait: "sound_playuntildone", playSoundToAndWait: "sound_playuntildone"};
+  const isSound = block => !Array.isArray(block) && block.opcode.startsWith(SOUND);
+
+  const replaceSounds = blocks => {
+    for (const [id, block] of Object.entries(blocks)) {
+      if (!blocks[id] || !isSound(block) || !PLAY[block.opcode.slice(SOUND.length)]) continue;
+      const {SOUND: plugged, ...others} = block.inputs;
+      for (const input of Object.values(others)) {
+        for (const child of input.slice(1)) if (typeof child === "string") drop(blocks, child);
+      }
+      // The sound menu under the input, or a new one showing what the block had picked.
+      let menu = plugged?.slice(1).find(v => typeof v === "string" && blocks[v]?.shadow);
+      const picked = (menu ? Object.values(blocks[menu].fields)[0] : block.fields.SOUND)?.[0] ?? "";
+      if (!menu) menu = `${id}_menu`;
+      blocks[menu] = {opcode: "sound_sounds_menu", next: null, parent: id, inputs: {},
+        fields: {SOUND_MENU: [picked, null]}, shadow: true, topLevel: false};
+      const reporter = plugged?.[1] !== menu && plugged?.[0] !== 1 ? plugged?.[1] : null;
+      block.opcode = PLAY[block.opcode.slice(SOUND.length)];
+      block.inputs = {SOUND_MENU: reporter ? [3, reporter, menu] : [1, menu]};
+      block.fields = {};
+      delete block.mutation;
+    }
+    removeBlocks(blocks, isSound);
   };
 
   // Gives the player the new blocks, pointing at this project's variables, lists and messages by name.
@@ -94,15 +125,25 @@
       if (!target) throw new Error(`The project has no "${name}" sprite.`);
       return target;
     };
-    for (const name of STRETCHED) removeStretch(find(name).blocks);
+    for (const name of STRETCHED) removeBlocks(find(name).blocks, isStretch);
     replacePlayer(project, find(PLAYER), source);
+    const sounds = [];
+    for (const target of project.targets) {
+      if (!Object.values(target.blocks).some(isSound)) continue;
+      replaceSounds(target.blocks);
+      sounds.push(target.name);
+    }
+    project.monitors = (project.monitors || []).filter(m => !/^lmsSoundExpanded_|^stretch/i.test(m.opcode));
     const used = new Set(project.targets.flatMap(t => Object.values(t.blocks))
       .filter(b => !Array.isArray(b)).map(b => b.opcode.split("_")[0]));
-    project.extensions = (project.extensions || []).filter(id => !/stretch/i.test(id) || used.has(id));
+    project.extensions = (project.extensions || []).filter(
+      id => !/stretch|^lmsSoundExpanded$/i.test(id) || used.has(id));
     for (const id of Object.keys(project.extensionURLs || {})) {
       if (!project.extensions.includes(id)) delete project.extensionURLs[id];
     }
-    return Object.keys(project.extensionURLs || {});
+    const left = Object.keys(project.extensionURLs || {});
+    left.soundSprites = sounds;
+    return left;
   };
 
   if (typeof module !== "undefined") module.exports = makeVanilla;
